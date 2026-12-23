@@ -17,9 +17,16 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import keycloak_saml_scanner as kss
 
 
-def grade_only(version):
-    parsed, kind, _ = kss.parse_version(version)
-    return kss.grade(parsed, kind)
+def grade_only(version, product="auto", **posture):
+    return kss.scan_version(version, "t", product=product, **posture)
+
+
+def cve_verdict(result, cve):
+    return next(c["verdict"] for c in result["cves"] if c["cve"] == cve)
+
+
+def cve_detail(result, cve):
+    return next(c["detail"] for c in result["cves"] if c["cve"] == cve)
 
 
 class TestParseVersion(unittest.TestCase):
@@ -64,72 +71,123 @@ class TestParseVersion(unittest.TestCase):
 
 
 class TestGrade(unittest.TestCase):
-    def test_patched_release(self):
-        self.assertEqual(grade_only("26.8.2")[0], "PATCHED")
+    def test_2682_patched_saml_vulnerable_broker(self):
+        # The v2 trap: 26.8.2 must never grade clean overall.
+        r = grade_only("26.8.2")
+        self.assertEqual(cve_verdict(r, "CVE-2026-117691"), "PATCHED")
+        self.assertEqual(cve_verdict(r, "CVE-2026-127227"), "VULNERABLE")
+        self.assertEqual(cve_verdict(r, "CVE-2026-114461"), "VULNERABLE")
+        self.assertEqual(r["verdict"], "VULNERABLE")
+
+    def test_2683_patched_but_target_2684(self):
+        r = grade_only("26.8.3")
+        self.assertEqual(r["verdict"], "PATCHED")
+        self.assertIn("26.8.4", cve_detail(r, "CVE-2026-127227"))
+
+    def test_2684_patched(self):
+        self.assertEqual(grade_only("26.8.4")["verdict"], "PATCHED")
 
     def test_patched_newer_minor(self):
-        self.assertEqual(grade_only("26.9.0")[0], "PATCHED")
+        self.assertEqual(grade_only("26.9.0")["verdict"], "PATCHED")
 
-    def test_vulnerable_2681(self):
-        verdict, detail = grade_only("26.8.1")
-        self.assertEqual(verdict, "VULNERABLE")
-        self.assertIn("26.8.2", detail)
+    def test_vulnerable_2681_both(self):
+        r = grade_only("26.8.1")
+        self.assertEqual(cve_verdict(r, "CVE-2026-117691"), "VULNERABLE")
+        self.assertEqual(cve_verdict(r, "CVE-2026-127227"), "VULNERABLE")
 
     def test_vulnerable_2680_notes_semicolon_variant(self):
-        verdict, detail = grade_only("26.8.0")
-        self.assertEqual(verdict, "VULNERABLE")
-        self.assertIn(";", detail)
+        r = grade_only("26.8.0")
+        self.assertEqual(r["verdict"], "VULNERABLE")
+        self.assertIn(";", cve_detail(r, "CVE-2026-117691"))
 
-    def test_vulnerable_267(self):
-        self.assertEqual(grade_only("26.7.5")[0], "VULNERABLE")
+    def test_vulnerable_267_eol(self):
+        r = grade_only("26.7.5")
+        self.assertEqual(r["verdict"], "VULNERABLE")
+        self.assertIn("end of life", cve_detail(r, "CVE-2026-127227"))
 
-    def test_vulnerable_2669_backport_trap(self):
-        verdict, detail = grade_only("26.6.9")
-        self.assertEqual(verdict, "VULNERABLE")
-        self.assertIn("26.6.9", detail)
+    def test_community_2669_no_fix_hints_rhbk(self):
+        r = grade_only("26.6.9")
+        self.assertEqual(cve_verdict(r, "CVE-2026-117691"), "VULNERABLE")
+        self.assertIn("--product rhbk", cve_detail(r, "CVE-2026-117691"))
 
-    def test_vulnerable_26418_backport_trap(self):
-        verdict, detail = grade_only("26.4.18")
-        self.assertEqual(verdict, "VULNERABLE")
-        self.assertIn("26.4.18", detail)
+    def test_rhbk_2669_saml_patched_broker_vulnerable(self):
+        r = grade_only("26.6.9", product="rhbk")
+        self.assertEqual(cve_verdict(r, "CVE-2026-117691"), "PATCHED")
+        self.assertEqual(cve_verdict(r, "CVE-2026-127227"), "VULNERABLE")
+        self.assertIn("26.6.10", cve_detail(r, "CVE-2026-127227"))
+        self.assertEqual(r["verdict"], "VULNERABLE")
 
-    def test_unknown_265(self):
-        verdict, detail = grade_only("26.5.0")
-        self.assertEqual(verdict, "UNKNOWN")
-        self.assertIn("no affected-version data", detail)
+    def test_rhbk_26418_saml_patched_broker_vulnerable(self):
+        r = grade_only("26.4.18", product="rhbk")
+        self.assertEqual(cve_verdict(r, "CVE-2026-117691"), "PATCHED")
+        self.assertEqual(cve_verdict(r, "CVE-2026-127227"), "VULNERABLE")
+        self.assertIn("26.4.19", cve_detail(r, "CVE-2026-127227"))
 
-    def test_unknown_older_lines(self):
+    def test_rhbk_fixed_builds_patched(self):
+        self.assertEqual(grade_only("26.6.10", product="rhbk")["verdict"], "PATCHED")
+        self.assertEqual(grade_only("26.4.19", product="rhbk")["verdict"], "PATCHED")
+
+    def test_rhbk_below_saml_fix_vulnerable_both(self):
+        r = grade_only("26.6.8", product="rhbk")
+        self.assertEqual(cve_verdict(r, "CVE-2026-117691"), "VULNERABLE")
+        self.assertEqual(cve_verdict(r, "CVE-2026-127227"), "VULNERABLE")
+
+    def test_rh_sso_7614_broker_vulnerable_saml_unaffected(self):
+        r = grade_only("7.6.14", product="rh-sso")
+        self.assertEqual(cve_verdict(r, "CVE-2026-117691"), "PATCHED")
+        self.assertEqual(cve_verdict(r, "CVE-2026-127227"), "VULNERABLE")
+        self.assertIn("7.6.15", cve_detail(r, "CVE-2026-127227"))
+
+    def test_rh_sso_7615_patched(self):
+        self.assertEqual(grade_only("7.6.15", product="rh-sso")["verdict"], "PATCHED")
+
+    def test_unknown_below_264(self):
         for v in ("26.3.5", "25.0.6", "24.0.11", "22.0.5"):
-            self.assertEqual(grade_only(v)[0], "UNKNOWN", v)
+            self.assertEqual(grade_only(v)["verdict"], "UNKNOWN", v)
 
     def test_snapshot_unknown(self):
-        verdict, detail = grade_only("26.9.0-SNAPSHOT")
-        self.assertEqual(verdict, "UNKNOWN")
-        self.assertIn("build date", detail)
+        r = grade_only("26.9.0-SNAPSHOT")
+        self.assertEqual(r["verdict"], "UNKNOWN")
+        self.assertIn("build date", cve_detail(r, "CVE-2026-127227"))
 
-    def test_rhbk_graded_on_base_version(self):
-        self.assertEqual(grade_only("26.4.2.redhat-00001")[0], "VULNERABLE")
-        self.assertEqual(grade_only("26.8.2.redhat-00001")[0], "PATCHED")
+    def test_rhbk_suffix_auto_product(self):
+        r = grade_only("26.4.18.redhat-00001")
+        self.assertEqual(r["product"], "rhbk")
+        self.assertEqual(cve_verdict(r, "CVE-2026-117691"), "PATCHED")
+        self.assertEqual(grade_only("26.4.2.redhat-00001")["verdict"], "VULNERABLE")
 
 
-class TestSamlUsage(unittest.TestCase):
-    def test_no_saml_makes_not_exposed(self):
-        result = kss.scan_version("26.8.1", "t", "no")
-        self.assertEqual(result["verdict"], "NOT-EXPOSED")
-        self.assertIn("not reachable", result["detail"])
+class TestPreconditions(unittest.TestCase):
+    def test_no_saml_does_not_clear_broker(self):
+        r = kss.scan_version("26.8.1", "t", saml_usage="no")
+        self.assertEqual(cve_verdict(r, "CVE-2026-117691"), "NOT-EXPOSED")
+        self.assertEqual(cve_verdict(r, "CVE-2026-127227"), "VULNERABLE")
+        self.assertEqual(r["verdict"], "VULNERABLE")
 
-    def test_no_saml_keeps_patched(self):
-        result = kss.scan_version("26.8.2", "t", "no")
-        self.assertEqual(result["verdict"], "PATCHED")
+    def test_no_saml_2682_still_broker_vulnerable(self):
+        r = kss.scan_version("26.8.2", "t", saml_usage="no")
+        self.assertEqual(r["verdict"], "VULNERABLE")
 
-    def test_unknown_saml_adds_caveat(self):
-        result = kss.scan_version("26.8.1", "t", "unknown")
-        self.assertEqual(result["verdict"], "VULNERABLE")
-        self.assertIn("OIDC-only", result["detail"])
+    def test_no_brokering_not_exposed_never_patched(self):
+        r = kss.scan_version("26.8.2", "t", brokering="no", webauthn="no")
+        self.assertEqual(cve_verdict(r, "CVE-2026-127227"), "NOT-EXPOSED")
+        self.assertEqual(r["verdict"], "NOT-EXPOSED")
+        self.assertIn("OIDC-only", cve_detail(r, "CVE-2026-127227"))
 
-    def test_yes_saml_vulnerable(self):
-        result = kss.scan_version("26.6.9", "t", "yes")
-        self.assertEqual(result["verdict"], "VULNERABLE")
+    def test_all_preconditions_absent(self):
+        r = kss.scan_version("26.8.1", "t", saml_usage="no",
+                             brokering="no", webauthn="no")
+        self.assertEqual(r["verdict"], "NOT-EXPOSED")
+
+    def test_unknown_brokering_adds_caveat(self):
+        r = kss.scan_version("26.8.2", "t")
+        self.assertEqual(r["verdict"], "VULNERABLE")
+        self.assertIn("external identity provider",
+                      cve_detail(r, "CVE-2026-127227"))
+
+    def test_brokering_yes_vulnerable(self):
+        r = kss.scan_version("26.8.2", "t", brokering="yes")
+        self.assertEqual(cve_verdict(r, "CVE-2026-127227"), "VULNERABLE")
 
 
 class TestHtmlExtraction(unittest.TestCase):
@@ -153,7 +211,7 @@ class TestHtmlExtraction(unittest.TestCase):
 
 WELCOME_VULN = """<html><head><link href="resources/26.8.1/welcome/keycloak/css/welcome.css"></head>
 <body>Keycloak</body></html>"""
-LOGIN_PATCHED = """<html><head><link href="/resources/26.8.2/login/keycloak/css/login.css"></head>
+LOGIN_PATCHED = """<html><head><link href="/resources/26.8.4/login/keycloak/css/login.css"></head>
 <body>login</body></html>"""
 DISCOVERY = {"issuer": "https://id.example.com/realms/master"}
 
@@ -213,7 +271,7 @@ class TestProbeUrl(unittest.TestCase):
         }
         with MockServer(pages) as base:
             raw, method, _, _ = kss.probe_url(base)
-        self.assertEqual(raw, "26.8.2")
+        self.assertEqual(raw, "26.8.4")
         self.assertIn("login page", method)
 
     def test_no_version_anywhere(self):
@@ -315,8 +373,17 @@ class TestCli(unittest.TestCase):
     def test_version_vulnerable_exit_2(self):
         self.assertEqual(kss.main(["--version", "26.8.1"]), 2)
 
+    def test_version_2682_exit_2_broker(self):
+        self.assertEqual(kss.main(["--version", "26.8.2"]), 2)
+
     def test_version_patched_exit_0(self):
-        self.assertEqual(kss.main(["--version", "26.8.2"]), 0)
+        self.assertEqual(kss.main(["--version", "26.8.4"]), 0)
+
+    def test_version_rhbk_flag(self):
+        self.assertEqual(kss.main(["--version", "26.6.10",
+                                   "--product", "rhbk"]), 0)
+        self.assertEqual(kss.main(["--version", "26.6.9",
+                                   "--product", "rhbk"]), 2)
 
     def test_version_unknown_exit_0(self):
         self.assertEqual(kss.main(["--version", "25.0.6"]), 0)
@@ -334,7 +401,7 @@ class TestCli(unittest.TestCase):
     def test_version_file_properties(self):
         with tempfile.NamedTemporaryFile("w", suffix=".properties",
                                          delete=False) as fh:
-            fh.write("version=26.8.2\nbuild-time=2026-11-05\n")
+            fh.write("version=26.8.4\nbuild-time=2026-12-21\n")
             name = fh.name
         try:
             self.assertEqual(kss.main(["--version-file", name]), 0)
@@ -351,9 +418,11 @@ class TestCli(unittest.TestCase):
     def test_inventory_json(self):
         entries = [
             {"label": "prod", "version": "26.8.1"},
-            {"label": "staging", "version": "26.8.2"},
+            {"label": "staging", "version": "26.8.4"},
             {"label": "legacy", "version": "24.0.11"},
-            {"label": "no-saml", "version": "26.8.1", "saml": "no"},
+            {"label": "no-brokering", "version": "26.8.2",
+             "brokering": "no", "webauthn": "no"},
+            {"label": "rhbk", "version": "26.6.9", "product": "rhbk"},
         ]
         with tempfile.NamedTemporaryFile("w", suffix=".json",
                                          delete=False) as fh:
@@ -374,6 +443,7 @@ class TestCli(unittest.TestCase):
         with mock.patch("sys.stdout", new_callable=io.StringIO) as out:
             code = kss.main(["--list"])
         self.assertEqual(code, 0)
+        self.assertIn("CVE-2026-127227", out.getvalue())
         self.assertIn("CVE-2026-117691", out.getvalue())
 
     def test_no_args_errors(self):
