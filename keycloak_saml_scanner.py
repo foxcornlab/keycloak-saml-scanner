@@ -1,64 +1,77 @@
 #!/usr/bin/env python3
-"""Detection-only local triage for CVE-2026-117691 in Keycloak.
+"""Detection-only per-CVE triage for Keycloak account-takeover flaws.
 
-The flaw is a signature bypass in Keycloak's SAML HTTP-Redirect binding
-(CWE-347, CVSS 9.1, AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:N). Keycloak
-processes percent-encoded query parameter names (``%53AMLResponse``) while
-its signature verification only checks literal parameter names. An
-unauthenticated attacker supplies a crafted, unsigned SAML message and the
-server acts on it instead of the legitimately signed one, so a federated
-user's account can be taken over: the attacker logs in as any user and
-gets their roles and data. The unsigned parameter has to be placed before
-the legitimately signed one in the request. Only realms that use SAML are
-exposed: identity-provider brokering or a SAML client over the
-HTTP-Redirect binding. OIDC-only realms are not.
+Three flaws, graded separately, because a build patched for one can still
+be open to the next:
 
-The fix is Keycloak 26.8.2, released 5 November 2026. It is the only
-release carrying the fix. The 26.6 and 26.4 backports tagged afterwards
-(26.6.8/26.6.9 and 26.4.17/26.4.18) do not include it, and 26.7 is end
-of life with no fix. This is the second bypass in the same code path in
-two releases: 26.8.1 fixed the variant that abused ``;`` as a parameter
-separator, so 26.8.0 carries both. The GitHub advisory carries no
-affected-version data, so versions below 26.4 are graded UNKNOWN, not
-clean: the flaw may or may not be present in those lines, and no fix
-exists for them either way. Upgrade to 26.8.2.
+CVE-2026-117691 (CVSS 9.1, CWE-347): signature bypass in the SAML
+HTTP-Redirect binding. Keycloak processes percent-encoded query parameter
+names (``%53AMLResponse``) while signature verification only checks literal
+names, so an unauthenticated attacker supplies a crafted unsigned SAML
+message and the server acts on it instead of the signed one. Only realms
+using SAML are exposed. Fixed in community 26.8.2 (5 November 2026), and
+in Red Hat build of Keycloak (RHBK) 26.4.18 / 26.6.9 (RHSA-2026:96037 /
+96040, 7 November 2026). Correction to v1 of this scanner: those RHBK
+backports DO carry the SAML fix; the phasetwo note v1 relied on predates
+the Red Hat shipments. There are no community builds at 26.4.18/26.6.9,
+so grading is by product line, not version alone.
 
-Red Hat Build of Keycloak is affected too (Red Hat rates it Important,
-same 9.1 vector, reported by Mayssen Aidoudi of Think-it GmbH). Red Hat
-had no fixed RHBK build and no usable mitigation as of 6 November 2026.
-RHBK version strings (``26.4.2.redhat-00001``) are graded on their
-upstream base version and flagged as RHBK.
+CVE-2026-127227 (CVSS 3.1 9.6, CWE-841): identity-brokering account
+takeover. On post-broker-login completion Keycloak recorded that the flow
+finished without tracking which user completed it, so an attacker with a
+valid account at a configured external identity provider (OIDC, SAML,
+Google, GitHub, Entra ID, any protocol) can swap the session user and
+finish the login as any local user, realm admin included: username only,
+no password, no MFA, no victim interaction. Disclosed and fixed
+15 December 2026: community 26.8.3, RHBK 26.4.19 / 26.6.10, Red Hat
+Single Sign-On (RH-SSO) 7.6.15. No workaround. A public PoC appeared
+16 December; incident responders were reported on 20-21 December to be
+investigating intrusions where this is the suspected entry point.
+Exploitation is suspected, not confirmed: neither Red Hat nor CISA has
+confirmed it and it is not in CISA KEV as of the 22 December 2026 catalog.
+26.8.2, the SAML fix release, is VULNERABLE to this flaw. That is the
+whole point of per-CVE grading: no single verdict may call 26.8.2 clean.
 
-This tool sends no payloads, no crafted SAML, and no exploit traffic.
-The only network it ever touches is a plain unauthenticated GET of public
-pages (the welcome page, the realm login page) when you pass --url, to
-read the version Keycloak itself prints in its theme resource URLs. It
-never logs in, never submits a form, never sends a SAML message. A
-VULNERABLE grade means the version is below the fixed release; it does
-not mean the server was compromised, and a PATCHED grade does not prove
-the server was never attacked. If compromise is suspected, preserve
-evidence and rotate credentials before upgrading, because an upgrade
-alone does not undo stolen sessions or planted backdoors.
+CVE-2026-114461 (CVSS 8.1): WebAuthn passwordless identity substitution,
+same root cause, closed by the same fix commit and the same fixed builds
+as CVE-2026-127227. Graded here too so it is not silently dropped.
+
+26.8.3 fixes CVE-2026-127227 but is not the end state: 26.8.4 shipped
+21 December 2026 with 18 further security fixes (15 Keycloak, 3 Undertow).
+26.8.3 grades PATCHED for these CVEs with 26.8.4 named as the upgrade
+target. Keycloak has not stated the oldest affected upstream version for
+CVE-2026-127227 (26.8.2 is named; RHBK and RH-SSO fixes on older lines
+show the code predates 26.8), so no lower bound is invented here: 26.4
+through 26.8.2 grade VULNERABLE, below 26.4 grades UNKNOWN. 26.7 is end
+of life with no fix; the upgrade path is 26.8.4.
+
+This tool sends no payloads and no exploit traffic. It never attempts a
+broker login, never swaps a session user, never sends a SAML message,
+never logs in. The only network it touches is a plain unauthenticated GET
+of public pages when you pass --url, to read the version Keycloak prints
+in its theme resource URLs. A PATCHED grade says nothing about December
+logins: Keycloak does not store login events by default, so review IdP,
+proxy, and admin-event logs since 15 December 2026 if brokering was on.
 
 Usage:
-    python3 keycloak_saml_scanner.py --version 26.8.1
-    python3 keycloak_saml_scanner.py --version 26.8.2
-    python3 keycloak_saml_scanner.py --version-file version.txt
-    python3 keycloak_saml_scanner.py --local /opt/keycloak
+    python3 keycloak_saml_scanner.py --version 26.8.2 --brokering yes
+    python3 keycloak_saml_scanner.py --version 26.8.4
+    python3 keycloak_saml_scanner.py --version 26.6.9 --product rhbk
+    python3 keycloak_saml_scanner.py --version 7.6.14 --product rh-sso
+    python3 keycloak_saml_scanner.py --local /opt/keycloak --brokering yes
     python3 keycloak_saml_scanner.py --url https://id.example.com
     python3 keycloak_saml_scanner.py --inventory-json keycloak.json
     python3 keycloak_saml_scanner.py --list
 
 Exit codes: 0 = nothing vulnerable found, 2 = vulnerable finding,
-1 = scan error (missing argument, bad input, no version found).
-UNKNOWN does not change the exit code, but it is not clean: an
-unparseable, snapshot, or unmapped version has not been cleared, it has
-simply not been graded.
+1 = scan error. UNKNOWN does not change the exit code, but it is not
+clean. NOT-EXPOSED means the version is behind the fix but the operator
+declared the precondition (SAML use, external IdP brokering, WebAuthn
+passwordless) absent; it never reads as patched.
 """
 
 import argparse
 import json
-import os
 import re
 import subprocess
 import sys
@@ -67,38 +80,28 @@ import urllib.request
 import zipfile
 from pathlib import Path
 
-CVE_ID = "CVE-2026-117691"
-# Fixed release, per the Keycloak 26.8.2 release notes of 5 November 2026.
-# The advisory (GHSA-c85j-3hq2-q6wj) carries no affected-version data.
-FIXED = (26, 8, 2)
-FIXED_STR = "26.8.2"
-
-# Lines with a positive statement that no fix exists for them. 26.6.9 and
-# 26.4.18 are the newest backports and both lack the fix (phasetwo,
-# 6 November 2026). 26.7 is end of life with no fix at all.
-VULNERABLE_LINES = (
-    ((26, 8, 0), (26, 8, 2), "26.8.0/26.8.1: fix only in 26.8.2"),
-    ((26, 7, 0), (26, 8, 0), "26.7.x: end of life, no fix released"),
-    ((26, 6, 0), (26, 7, 0), "26.6.x: backports 26.6.8/26.6.9 lack the fix"),
-    ((26, 4, 0), (26, 5, 0), "26.4.x: backports 26.4.17/26.4.18 lack the fix"),
+CVES = (
+    {"id": "CVE-2026-117691", "cvss": "9.1", "name": "SAML redirect-binding signature bypass"},
+    {"id": "CVE-2026-127227", "cvss": "9.6", "name": "identity-brokering account takeover"},
+    {"id": "CVE-2026-114461", "cvss": "8.1", "name": "WebAuthn passwordless identity substitution"},
 )
+CVE_ID = "CVE-2026-127227"
 
 VERSION_RE = re.compile(r"(\d+)\.(\d+)\.(\d+)")
-# Keycloak puts its own version in theme resource URLs, e.g.
-# resources/26.8.1/login/keycloak/css/login.css (WelcomeResource.java
-# builds resourcesPath as "resources/" + Version.RESOURCES_VERSION, and
-# Version.RESOURCES_VERSION is the version lowercased, snapshots with the
-# build time appended). The welcome page and the login page both carry it.
 RESOURCES_RE = re.compile(r"resources/(\d+\.\d+\.\d+(?:-[0-9A-Za-z.\-]+)?)/")
+
+# Fixed builds per product line.
+# SAML: community 26.8.2; RHBK 26.4.18 / 26.6.9; RH-SSO 7 unaffected (NVD).
+# Broker + WebAuthn: community 26.8.3 (target 26.8.4); RHBK 26.4.19 /
+# 26.6.10; RH-SSO 7.6.15.
+RHBK_SAML_FIXED = {(26, 4): (26, 4, 18), (26, 6): (26, 6, 9)}
+RHBK_BROKER_FIXED = {(26, 4): (26, 4, 19), (26, 6): (26, 6, 10)}
 
 
 def parse_version(raw):
-    """Parse a Keycloak version string.
+    """Parse a Keycloak version string -> (tuple, kind, note).
 
-    Returns (tuple, kind, note) where kind is one of "release", "rhbk",
-    "snapshot", "line" (bare major.minor, no patch level), or None when
-    nothing parseable is found. RHBK strings like 26.4.2.redhat-00001
-    are graded on their upstream base version.
+    kind: "release", "rhbk" (redhat suffix), "snapshot", or None.
     """
     if raw is None:
         return None, None, "no version string supplied"
@@ -111,105 +114,212 @@ def parse_version(raw):
     version = tuple(int(match.group(i)) for i in (1, 2, 3))
     rest = text[match.end():]
     if "redhat" in text.lower():
-        return version, "rhbk", "Red Hat Build of Keycloak build"
+        return version, "rhbk", "Red Hat build of Keycloak"
     if "-snapshot" in text.lower() or re.search(r"-\d{8,}", rest):
         return version, "snapshot", "snapshot build, fix presence depends on build date"
-    if rest and rest[0] not in (".", "-", "_"):
-        return version, "release", ""
-    if rest.startswith(".") and not rest[1:2].isdigit() and "redhat" not in rest.lower():
-        # e.g. 26.8.1.Final (WildFly-era suffix): still the same release.
-        return version, "release", ""
     return version, "release", ""
 
 
-def grade(version, kind):
-    """Grade a parsed version against the 26.8.2 fix.
+def _v(version):
+    return ".".join(str(x) for x in version)
 
-    Returns (verdict, detail). Verdict is PATCHED, VULNERABLE, or UNKNOWN.
-    """
+
+def _grade_saml(version, product):
+    if product == "rh-sso":
+        return "PATCHED", "Red Hat Single Sign-On 7 is unaffected by CVE-2026-117691 (NVD)"
+    if product == "rhbk":
+        fixed = RHBK_SAML_FIXED.get(version[:2])
+        if fixed is None:
+            if version >= (26, 8, 2):
+                return "PATCHED", "at or above the 26.8.2 SAML fix"
+            return ("UNKNOWN", "no RHBK SAML fix is published for the %s line; "
+                    "RHBK fixes are 26.4.18 / 26.6.9" % _v(version[:2] + (0,)))
+        if version >= fixed:
+            return ("PATCHED", "RHBK %s carries the SAML fix (RHSA-2026:96037/96040); "
+                    "correction: v1 of this scanner wrongly said the backports lacked it"
+                    % _v(fixed))
+        return "VULNERABLE", "RHBK SAML fix is %s" % _v(fixed)
+    # community
+    if version >= (26, 8, 2):
+        return "PATCHED", "at or above the 26.8.2 SAML fix"
+    if version >= (26, 8, 0):
+        detail = "SAML fix only in 26.8.2"
+        if version == (26, 8, 0):
+            detail += " (26.8.0 also carries the `;` separator variant fixed in 26.8.1)"
+        return "VULNERABLE", detail
+    if version >= (26, 4, 0):
+        detail = ("no community SAML fix on the %s line; upgrade to 26.8.4"
+                  % _v(version[:2] + (0,)))
+        if version[:2] in RHBK_SAML_FIXED:
+            detail += (". If this is actually Red Hat build of Keycloak, re-run "
+                       "with --product rhbk: RHBK %s does carry the fix"
+                       % _v(RHBK_SAML_FIXED[version[:2]]))
+        if version[:2] == (26, 7):
+            detail += ". 26.7 is end of life"
+        return "VULNERABLE", detail
+    return ("UNKNOWN", "advisory carries no affected-version data below 26.4 and no "
+            "fix exists for this line; assume exposure if SAML redirect binding "
+            "is used and upgrade to 26.8.4")
+
+
+def _grade_broker_like(version, product, cve):
+    """CVE-2026-127227 and CVE-2026-114461 share fixed builds."""
+    if product == "rh-sso":
+        if version[:2] != (7, 6):
+            return ("UNKNOWN", "RH-SSO fix is published for 7.6.15; no grading "
+                    "data for the %s line" % _v(version[:2] + (0,)))
+        if version >= (7, 6, 15):
+            return "PATCHED", "at or above the RH-SSO 7.6.15 fix"
+        return "VULNERABLE", "RH-SSO fix is 7.6.15"
+    if product == "rhbk":
+        fixed = RHBK_BROKER_FIXED.get(version[:2])
+        if fixed is None:
+            if version >= (26, 8, 3):
+                return "PATCHED", "at or above the 26.8.3 fix"
+            return ("UNKNOWN", "no RHBK fix is published for the %s line; RHBK "
+                    "fixes are 26.4.19 / 26.6.10" % _v(version[:2] + (0,)))
+        if version >= fixed:
+            return "PATCHED", "at or above the RHBK %s fix" % _v(fixed)
+        detail = "RHBK fix is %s" % _v(fixed)
+        if version == RHBK_SAML_FIXED.get(version[:2]):
+            detail += ("; this build is PATCHED for the SAML flaw but still "
+                       "open to %s" % cve)
+        return "VULNERABLE", detail
+    # community
+    if version >= (26, 8, 4):
+        return "PATCHED", "at or above 26.8.4, the current upgrade target"
+    if version >= (26, 8, 3):
+        return ("PATCHED", "26.8.3 fixes %s, but 26.8.4 (21 December 2026) adds "
+                "18 further security fixes; upgrade target is 26.8.4" % cve)
+    if version >= (26, 4, 0):
+        detail = "fix is 26.8.3, upgrade target 26.8.4"
+        if version == (26, 8, 2):
+            detail += ("; 26.8.2 is PATCHED for the SAML flaw and VULNERABLE "
+                       "to %s" % cve)
+        if version[:2] == (26, 7):
+            detail += "; 26.7 is end of life with no fix on line"
+        if version < (26, 8, 0):
+            detail += ("; oldest affected upstream version is unstated, graded "
+                       "vulnerable because RHBK/RH-SSO fixes on older lines show "
+                       "the code predates 26.8")
+        return "VULNERABLE", detail
+    return ("UNKNOWN", "oldest affected upstream version is unstated and no fix "
+            "exists for this line; assume exposure and upgrade to 26.8.4")
+
+
+def grade_cves(version, kind, product):
+    """Raw per-CVE grades before precondition inputs. Returns list of dicts."""
+    out = []
+    for meta in CVES:
+        if version is None:
+            verdict, detail = "UNKNOWN", "no version to grade"
+        elif kind == "snapshot":
+            verdict, detail = ("UNKNOWN",
+                               "snapshot build of %s: fix presence depends on "
+                               "build date; treat as unpatched until confirmed"
+                               % _v(version))
+        elif meta["id"] == "CVE-2026-117691":
+            verdict, detail = _grade_saml(version, product)
+        else:
+            verdict, detail = _grade_broker_like(version, product, meta["id"])
+        out.append({"cve": meta["id"], "cvss": meta["cvss"], "name": meta["name"],
+                    "verdict": verdict, "detail": detail})
+    return out
+
+
+PRECONDITIONS = {
+    "CVE-2026-117691": ("saml_usage",
+                        "no SAML redirect binding in use, so this flaw is not "
+                        "reachable here; the version is still behind the fix",
+                        "confirm whether any realm brokers SAML or has a SAML "
+                        "client on the HTTP-Redirect binding"),
+    "CVE-2026-127227": ("brokering",
+                        "no external identity provider configured for brokering, "
+                        "so this flaw is not reachable here; the version is "
+                        "still behind the fix and adding an IdP reopens it. "
+                        "Note --saml-usage no does not clear this flaw: "
+                        "OIDC-only brokering is still exposed",
+                        "confirm whether any realm has an external identity "
+                        "provider configured (OIDC, SAML, Google, GitHub, "
+                        "Entra ID); any protocol counts"),
+    "CVE-2026-114461": ("webauthn",
+                        "WebAuthn passwordless login not enabled, so this flaw "
+                        "is not reachable here; the version is still behind the fix",
+                        "confirm whether WebAuthn passwordless login is enabled"),
+}
+
+
+def apply_preconditions(cves, saml_usage="unknown", brokering="unknown",
+                        webauthn="unknown"):
+    values = {"saml_usage": saml_usage, "brokering": brokering,
+              "webauthn": webauthn}
+    for entry in cves:
+        key, absent, confirm = PRECONDITIONS[entry["cve"]]
+        value = values[key]
+        if value == "no" and entry["verdict"] == "VULNERABLE":
+            entry["verdict"] = "NOT-EXPOSED"
+            entry["detail"] += ". " + absent + "."
+        elif value == "unknown" and entry["verdict"] == "VULNERABLE":
+            entry["detail"] += ". Precondition unconfirmed: " + confirm + "."
+    return cves
+
+
+def overall_verdict(cves):
+    verdicts = [c["verdict"] for c in cves]
+    for level in ("VULNERABLE", "UNKNOWN", "NOT-EXPOSED"):
+        if level in verdicts:
+            return level
+    return "PATCHED"
+
+
+def resolve_product(kind, product):
+    if kind == "rhbk":
+        return "rhbk"
+    if product in ("community", "rhbk", "rh-sso"):
+        return product
+    return "community"
+
+
+def scan_version(raw, label, saml_usage="unknown", brokering="unknown",
+                 webauthn="unknown", product="auto"):
+    version, kind, note = parse_version(raw)
+    resolved = resolve_product(kind, product)
     if version is None:
-        return "UNKNOWN", "no version to grade"
-    if kind == "snapshot":
-        return ("UNKNOWN",
-                "snapshot build of %s: the fix landed in main before 26.8.2, "
-                "so whether this build has it depends on its build date. "
-                "Check the build time and treat it as unpatched until confirmed."
-                % ".".join(str(x) for x in version))
-    if version >= FIXED:
-        return "PATCHED", "at or above the 26.8.2 fix"
-    for low, high, reason in VULNERABLE_LINES:
-        if low <= version < high:
-            detail = reason
-            if version == (26, 8, 0):
-                detail += (" (26.8.0 also carries the `;` separator variant "
-                           "fixed in 26.8.1)")
-            return "VULNERABLE", detail
-    return ("UNKNOWN",
-            "advisory carries no affected-version data below 26.4, and no "
-            "fix exists for this line. If the deployment uses SAML "
-            "redirect binding, assume exposure until confirmed and "
-            "upgrade to 26.8.2")
-
-
-def apply_saml_usage(verdict, detail, saml_usage):
-    """Fold the operator's SAML usage into the verdict.
-
-    The flaw only matters where SAML is actually used (IdP brokering or a
-    SAML client on the HTTP-Redirect binding). OIDC-only realms are not
-    exposed, so a vulnerable version with no SAML in use is NOT-EXPOSED,
-    not VULNERABLE. The version grade is still shown; only the final
-    verdict changes.
-    """
-    if saml_usage == "no" and verdict == "VULNERABLE":
-        return ("NOT-EXPOSED",
-                detail + ". No SAML redirect binding in use, so this flaw "
-                "is not reachable here. The version is still behind the "
-                "fix: upgrade to 26.8.2 on your normal cycle.")
-    if saml_usage == "unknown" and verdict == "VULNERABLE":
-        return (verdict,
-                detail + ". Confirm whether any realm brokers SAML or has a "
-                "SAML client on the HTTP-Redirect binding; OIDC-only "
-                "realms are not exposed.")
-    return verdict, detail
+        return {"label": label, "version": raw, "product": resolved,
+                "verdict": "UNKNOWN", "detail": note, "kind": kind, "cves": []}
+    cves = apply_preconditions(grade_cves(version, kind, resolved),
+                               saml_usage, brokering, webauthn)
+    verdict = overall_verdict(cves)
+    detail = "; ".join("%s %s" % (c["cve"], c["verdict"]) for c in cves)
+    if verdict == "VULNERABLE":
+        detail += (". Hunt: Keycloak does not store login events by default, so "
+                   "review IdP, proxy, and admin-event logs since 15 December 2026")
+    return {"label": label, "version": raw, "parsed": _v(version),
+            "kind": kind, "product": resolved, "verdict": verdict,
+            "detail": detail, "cves": cves}
 
 
 def extract_version_from_html(html):
-    """Pull the Keycloak version out of a welcome/login page.
-
-    Returns the raw version segment (e.g. "26.8.1") or None. Only the
-    first resources/<version>/ match is used; pages are consistent about
-    it, and a mismatch would show up as a snapshot or an ungradeable
-    string rather than a wrong grade.
-    """
     match = RESOURCES_RE.search(html or "")
     return match.group(1) if match else None
 
 
 def probe_url(base, timeout=10):
-    """Read the version off a live Keycloak over plain unauthenticated GETs.
-
-    Fetches the welcome page and the master-realm login page and reads the
-    version Keycloak prints in its own theme resource URLs. Also checks
-    the OIDC discovery document to confirm the target is Keycloak.
-    Returns (version_raw, method, warnings). Raises ValueError on failure.
-    """
+    """Plain unauthenticated GETs only; reads the theme-resource version."""
     base = base.rstrip("/")
-    headers = {"User-Agent": "keycloak-saml-scanner/1.0 (detection-only)"}
-    html_pages = []
-    warnings = []
-    confirmed = False
+    headers = {"User-Agent": "keycloak-saml-scanner/2.0 (detection-only)"}
+    html_pages, warnings, confirmed = [], [], False
     try:
         req = urllib.request.Request(
             base + "/realms/master/.well-known/openid-configuration",
             headers=headers)
         with urllib.request.urlopen(req, timeout=timeout) as resp:
             doc = json.loads(resp.read().decode("utf-8", "replace"))
-        issuer = doc.get("issuer", "")
-        if "/realms/master" in issuer:
+        if "/realms/master" in doc.get("issuer", ""):
             confirmed = True
         else:
-            warnings.append("discovery document issuer %r does not look "
-                            "like Keycloak master realm" % issuer)
+            warnings.append("discovery document issuer %r does not look like "
+                            "Keycloak master realm" % doc.get("issuer", ""))
     except (urllib.error.URLError, ValueError, json.JSONDecodeError) as exc:
         warnings.append("could not read OIDC discovery document: %s" % exc)
     for path, label in (("/", "welcome page"),
@@ -221,10 +331,6 @@ def probe_url(base, timeout=10):
             with urllib.request.urlopen(req, timeout=timeout) as resp:
                 html_pages.append((label, resp.read().decode("utf-8", "replace")))
         except urllib.error.HTTPError as exc:
-            # An error page is still a Keycloak page: the login theme is
-            # rendered for error responses too, so its body may still
-            # carry the versioned resource URLs. A 302 to /admin/ is
-            # normal on a bootstrapped server and is followed by urllib.
             try:
                 html_pages.append((label, exc.read().decode("utf-8", "replace")))
             except Exception:
@@ -235,42 +341,32 @@ def probe_url(base, timeout=10):
         raw = extract_version_from_html(html)
         if raw:
             return raw, "theme resource URL on %s" % label, warnings, confirmed
-    raise ValueError("no Keycloak version found in welcome or login page; "
-                     "the deployment may use a custom theme that hides the "
+    raise ValueError("no Keycloak version found in welcome or login page; the "
+                     "deployment may use a custom theme that hides the "
                      "versioned resource URLs. Use --version or --local.")
 
 
 def detect_local(path):
-    """Detect the Keycloak version of a local install directory.
+    """Version from kc.sh, jar properties/filenames, or directory name.
 
-    Tries, in order: bin/kc.sh --version, keycloak-version.properties
-    inside the keycloak-common jar, versioned jar filenames under lib/,
-    the directory name. Collects every version found; if they disagree
-    the result is UNKNOWN with the conflict listed, never a silent pick.
-    Returns (version_raw, method, warnings).
+    Disagreement between sources is an error, never a silent pick.
     """
     root = Path(path)
     if not root.is_dir():
         raise ValueError("not a directory: %s" % path)
-    found = {}  # raw version string -> method
-    warnings = []
-
+    found, warnings = {}, []
     kc_sh = root / "bin" / "kc.sh"
     if kc_sh.is_file():
         try:
-            out = subprocess.run(
-                [str(kc_sh), "--version"], capture_output=True, text=True,
-                timeout=30, cwd=str(root)).stdout
+            out = subprocess.run([str(kc_sh), "--version"], capture_output=True,
+                                 text=True, timeout=30, cwd=str(root)).stdout
             match = VERSION_RE.search(out or "")
             if match:
                 found[match.group(0)] = "bin/kc.sh --version"
         except (OSError, subprocess.SubprocessError) as exc:
             warnings.append("kc.sh --version failed: %s" % exc)
-
     lib = root / "lib"
     if lib.is_dir():
-        # Jar files carry the Maven group prefix, e.g.
-        # org.keycloak.keycloak-common-26.8.1.jar
         jars = sorted(lib.rglob("*keycloak-common-*.jar"))
         jars += sorted(lib.rglob("*keycloak-services-*.jar"))
         for jar in jars:
@@ -289,47 +385,27 @@ def detect_local(path):
                     match = re.search(r"keycloak-(?:common|services)-(\d+\.\d+\.\d+)",
                                       jar.name)
                     if match:
-                        found.setdefault(match.group(1),
-                                         "jar filename %s" % jar.name)
+                        found.setdefault(match.group(1), "jar filename %s" % jar.name)
             except (zipfile.BadZipFile, OSError) as exc:
                 warnings.append("could not read %s: %s" % (jar.name, exc))
         if not jars:
-            # No jars at all: fall back to any versioned keycloak jar name.
             for jar in sorted(lib.rglob("*keycloak-*.jar")):
                 match = re.search(r"keycloak-[A-Za-z-]+-(\d+\.\d+\.\d+)", jar.name)
                 if match:
                     found.setdefault(match.group(1), "jar filename %s" % jar.name)
-
     if not found:
         match = VERSION_RE.search(root.name)
         if match:
             found[match.group(0)] = "directory name %s" % root.name
-
     if not found:
         raise ValueError("no Keycloak version found under %s: no kc.sh, no "
-                         "versioned jars, no version in the directory name"
-                         % path)
+                         "versioned jars, no version in the directory name" % path)
     if len(found) > 1:
         raise ValueError("version sources disagree under %s: %s"
                          % (path, "; ".join("%s (%s)" % (v, m)
                                             for v, m in found.items())))
     raw, method = next(iter(found.items()))
     return raw, method, warnings
-
-
-def scan_version(raw, label, saml_usage="unknown"):
-    """Grade one version string. Returns a result dict."""
-    version, kind, note = parse_version(raw)
-    if version is None:
-        return {"label": label, "version": raw, "verdict": "UNKNOWN",
-                "detail": note, "kind": kind}
-    verdict, detail = grade(version, kind)
-    if kind == "rhbk":
-        detail += (". RHBK build: Red Hat had no fixed RHBK build as of "
-                   "6 November 2026, graded on the upstream base version")
-    verdict, detail = apply_saml_usage(verdict, detail, saml_usage)
-    return {"label": label, "version": raw, "parsed": ".".join(str(x) for x in version),
-            "kind": kind, "verdict": verdict, "detail": detail}
 
 
 def print_result(result, as_json=False):
@@ -339,55 +415,78 @@ def print_result(result, as_json=False):
     print("[%s] %s" % (result["verdict"], result["label"]))
     print("  version: %s" % result["version"])
     if result.get("parsed"):
-        print("  parsed:  %s (%s)" % (result["parsed"], result["kind"]))
-    print("  detail:  %s" % result["detail"])
+        print("  parsed:  %s (%s, %s)" % (result["parsed"], result["kind"],
+                                          result["product"]))
+    for entry in result.get("cves", []):
+        print("  [%s] %s (CVSS %s) %s" % (entry["verdict"], entry["cve"],
+                                          entry["cvss"], entry["name"]))
+        print("      %s" % entry["detail"])
+    if not result.get("cves"):
+        print("  detail:  %s" % result["detail"])
 
 
 def main(argv=None):
     parser = argparse.ArgumentParser(
-        description="Detection-only triage for CVE-2026-117691 (Keycloak "
-                    "SAML HTTP-Redirect binding signature bypass, fixed in "
-                    "26.8.2).")
-    parser.add_argument("--version", help="Keycloak version, e.g. 26.8.1")
-    parser.add_argument("--version-file",
-                        help="file holding a version string, or a "
-                             "keycloak-version.properties file")
+        description="Detection-only per-CVE triage for Keycloak "
+                    "CVE-2026-127227 (9.6 broker account takeover, fixed "
+                    "26.8.3), CVE-2026-117691 (9.1 SAML bypass, fixed "
+                    "26.8.2) and CVE-2026-114461 (WebAuthn, fixed 26.8.3).")
+    parser.add_argument("--version", help="Keycloak version, e.g. 26.8.2")
+    parser.add_argument("--version-file", help="file holding a version string")
     parser.add_argument("--local", nargs="?", const=".",
-                        help="local Keycloak install directory "
-                             "(default: current directory)")
-    parser.add_argument("--url",
-                        help="base URL of a Keycloak you own, e.g. "
-                             "https://id.example.com")
+                        help="local Keycloak install directory")
+    parser.add_argument("--url", help="base URL of a Keycloak you own")
     parser.add_argument("--inventory-json",
-                        help="JSON list of {label, version} or "
-                             "{label, path} entries for a fleet")
+                        help="JSON list of {label, version|path, product, "
+                             "saml, brokering, webauthn} entries")
+    parser.add_argument("--product", choices=["auto", "community", "rhbk", "rh-sso"],
+                        default="auto",
+                        help="product line (default auto: rhbk if the version "
+                             "carries a redhat suffix, else community). "
+                             "26.4.18/26.6.9 exist only as RHBK builds")
     parser.add_argument("--saml-usage", choices=["yes", "no", "unknown"],
                         default="unknown",
-                        help="whether any realm uses SAML IdP brokering or "
-                             "a SAML client on the HTTP-Redirect binding "
-                             "(default: unknown)")
-    parser.add_argument("--json", action="store_true",
-                        help="machine-readable output")
+                        help="SAML redirect binding in use (CVE-2026-117691 "
+                             "precondition only; never clears the broker flaw)")
+    parser.add_argument("--brokering", choices=["yes", "no", "unknown"],
+                        default="unknown",
+                        help="external identity provider configured for "
+                             "brokering, any protocol (CVE-2026-127227 "
+                             "precondition)")
+    parser.add_argument("--webauthn", choices=["yes", "no", "unknown"],
+                        default="unknown",
+                        help="WebAuthn passwordless login enabled "
+                             "(CVE-2026-114461 precondition)")
+    parser.add_argument("--json", action="store_true", help="machine-readable output")
     parser.add_argument("--list", action="store_true",
                         help="show the CVE summary and exit")
     args = parser.parse_args(argv)
+    posture = dict(saml_usage=args.saml_usage, brokering=args.brokering,
+                   webauthn=args.webauthn, product=args.product)
 
     if args.list:
-        print("%s: Keycloak SAML HTTP-Redirect binding signature bypass" % CVE_ID)
-        print("  CVSS 9.1 (AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:N), CWE-347")
-        print("  Published 5 November 2026, fixed in Keycloak 26.8.2")
-        print("  Percent-encoded parameter names (%53AMLResponse) are acted on")
-        print("  while signature verification only checks literal names:")
-        print("  unauthenticated full account takeover of federated users.")
-        print("  26.6.9 and 26.4.18 backports lack the fix; 26.7 is EOL.")
-        print("  26.8.2 also fixes 32 other CVEs, including the Brotli4j")
-        print("  dependency flaw CVE-2026-111497 (see node2shell-inventory-scanner).")
+        print("CVE-2026-127227: Keycloak identity-brokering account takeover")
+        print("  CVSS 3.1 9.6, CWE-841. Post-broker-login completion was not")
+        print("  bound to the user who completed it: any valid external-IdP")
+        print("  account can finish the login as any local user, realm admin")
+        print("  included, username only, no password or MFA.")
+        print("  Disclosed/fixed 15 December 2026: community 26.8.3 (upgrade")
+        print("  target 26.8.4, 21 December, 18 more security fixes), RHBK")
+        print("  26.4.19 / 26.6.10, RH-SSO 7.6.15. No workaround. Public PoC")
+        print("  16 December; suspected intrusions reported 20-21 December,")
+        print("  exploitation not confirmed, not in CISA KEV as of 22 December.")
+        print("CVE-2026-117691: SAML HTTP-Redirect binding signature bypass")
+        print("  CVSS 9.1, CWE-347, fixed community 26.8.2, RHBK 26.4.18 /")
+        print("  26.6.9. 26.8.2 is PATCHED for this and VULNERABLE to")
+        print("  CVE-2026-127227: per-CVE grading is the point of v2.")
+        print("CVE-2026-114461: WebAuthn passwordless identity substitution")
+        print("  CVSS 8.1, same fix commit and fixed builds as CVE-2026-127227.")
         return 0
 
     results = []
     if args.version:
         results.append(scan_version(args.version, "version %s" % args.version,
-                                    args.saml_usage))
+                                    **posture))
     if args.version_file:
         try:
             text = Path(args.version_file).read_text().strip()
@@ -395,16 +494,12 @@ def main(argv=None):
             print("error: cannot read %s: %s" % (args.version_file, exc),
                   file=sys.stderr)
             return 1
-        raw = text
+        raw = text.splitlines()[0].strip() if text.splitlines() else ""
         for line in text.splitlines():
-            line = line.strip()
-            if line.startswith("version="):
-                raw = line.split("=", 1)[1].strip()
+            if line.strip().startswith("version="):
+                raw = line.strip().split("=", 1)[1].strip()
                 break
-        else:
-            raw = text.splitlines()[0].strip() if text.splitlines() else ""
-        results.append(scan_version(raw, "file %s" % args.version_file,
-                                    args.saml_usage))
+        results.append(scan_version(raw, "file %s" % args.version_file, **posture))
     if args.local is not None:
         try:
             raw, method, warnings = detect_local(args.local)
@@ -413,9 +508,8 @@ def main(argv=None):
             return 1
         for warning in warnings:
             print("warning: %s" % warning, file=sys.stderr)
-        result = scan_version(raw, "local install %s (%s)" % (args.local, method),
-                              args.saml_usage)
-        results.append(result)
+        results.append(scan_version(
+            raw, "local install %s (%s)" % (args.local, method), **posture))
     if args.url:
         try:
             raw, method, warnings, confirmed = probe_url(args.url)
@@ -425,11 +519,10 @@ def main(argv=None):
         for warning in warnings:
             print("warning: %s" % warning, file=sys.stderr)
         if not confirmed:
-            print("warning: could not confirm the target is Keycloak via "
-                  "OIDC discovery; version taken from page content",
-                  file=sys.stderr)
+            print("warning: could not confirm the target is Keycloak via OIDC "
+                  "discovery; version taken from page content", file=sys.stderr)
         results.append(scan_version(raw, "remote %s (%s)" % (args.url, method),
-                                    args.saml_usage))
+                                    **posture))
     if args.inventory_json:
         try:
             entries = json.loads(Path(args.inventory_json).read_text())
@@ -442,22 +535,30 @@ def main(argv=None):
             return 1
         for entry in entries:
             label = entry.get("label", entry.get("host", "?"))
-            usage = entry.get("saml", entry.get("saml_usage", args.saml_usage))
+            entry_posture = dict(
+                saml_usage=entry.get("saml", entry.get("saml_usage", args.saml_usage)),
+                brokering=entry.get("brokering", args.brokering),
+                webauthn=entry.get("webauthn", args.webauthn),
+                product=entry.get("product", args.product))
             if "version" in entry:
-                results.append(scan_version(entry["version"], label, usage))
+                results.append(scan_version(entry["version"], label, **entry_posture))
             elif "path" in entry:
                 try:
                     raw, method, _ = detect_local(entry["path"])
                 except ValueError as exc:
                     results.append({"label": label, "version": None,
-                                    "verdict": "UNKNOWN", "detail": str(exc)})
+                                    "product": entry_posture["product"],
+                                    "verdict": "UNKNOWN", "detail": str(exc),
+                                    "cves": []})
                     continue
                 results.append(scan_version(
-                    raw, "%s (%s)" % (label, method), usage))
+                    raw, "%s (%s)" % (label, method), **entry_posture))
             else:
                 results.append({"label": label, "version": None,
+                                "product": entry_posture["product"],
                                 "verdict": "UNKNOWN",
-                                "detail": "entry has neither version nor path"})
+                                "detail": "entry has neither version nor path",
+                                "cves": []})
 
     if not results:
         parser.print_usage(sys.stderr)
@@ -470,8 +571,7 @@ def main(argv=None):
     else:
         for result in results:
             print_result(result)
-    vulnerable = any(r["verdict"] == "VULNERABLE" for r in results)
-    return 2 if vulnerable else 0
+    return 2 if any(r["verdict"] == "VULNERABLE" for r in results) else 0
 
 
 if __name__ == "__main__":
