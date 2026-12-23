@@ -1,73 +1,83 @@
 # `keycloak-saml-scanner`
 
-Local triage for `CVE-2026-117691` (`CVSS 9.1`), a signature bypass in `Keycloak`'s `SAML HTTP-Redirect` binding. Give it a `Keycloak` version you own, point it at an install directory, or point it at a `Keycloak` base `URL`, and it tells you whether that install is still open. It never sends a `SAML` message, never sends a crafted request, never logs in.
+Per-`CVE` triage for three `Keycloak` account-takeover flaws: `CVE-2026-127227` (`CVSS 9.6`, identity-brokering takeover, fixed `26.8.3`), `CVE-2026-117691` (`CVSS 9.1`, `SAML` signature bypass, fixed `26.8.2`), and `CVE-2026-114461` (`CVSS 8.1`, `WebAuthn` passwordless substitution, same fix as `CVE-2026-127227`). Give it a version you own, an install directory, or a base `URL`, and it grades each `CVE` separately. It never attempts a broker login, never swaps a session user, never sends a `SAML` message, never logs in.
 
-## `The flaw`
+`v2` exists because `v1` graded `26.8.2` as `PATCHED`, and `26.8.2` is exactly the build open to the `9.6` broker flaw. A build patched for the first `CVE` reading as safe while open to its successor is the trap. No single verdict here calls `26.8.2` clean.
 
-`CVE-2026-117691` is improper verification of cryptographic signature (`CWE-347`) in `Keycloak`'s `SAML HTTP-Redirect` binding. `Keycloak` processes percent-encoded query parameter names (`%53AMLResponse`) while its signature verification only checks literal parameter names. An unauthenticated attacker supplies a crafted, unsigned `SAML` message, placed before the legitimately signed one in the request, and the server acts on the unsigned message instead. The result is full account takeover of federated users: log in as any user, get their roles and data, no credentials, no user interaction.
+## `The flaws`
 
-Only `SAML` is exposed. A realm that brokers `SAML` identity providers, or serves a `SAML` client over the `HTTP-Redirect` binding, is in scope. `OIDC`-only realms are not. Use `--saml-usage no` if you know no `SAML` is in use: a vulnerable version then grades `NOT-EXPOSED` instead of `VULNERABLE`, and the version grade is still shown.
+`CVE-2026-127227` is improper enforcement of a behavioural workflow (`CWE-841`) in identity brokering. When a brokered login finished, `Keycloak` recorded that the flow was done without tracking which user completed it. An attacker with a valid account at any configured external identity provider (`OIDC`, `SAML`, `Google`, `GitHub`, `Entra ID`, any protocol) can swap the session user and finish the login as any local user, realm admin included: username only, no password, no `MFA`, no victim interaction. Disclosed and fixed `15 December 2026`. A public `PoC` appeared within a day (`16 December`), `CERT-EU` issued advisory `2026-029` on `17 December`, and on `20-21 December` responders were reported to be investigating intrusions where this is the suspected entry point. Exploitation is suspected, not confirmed: neither `Red Hat` nor `CISA` has confirmed it, and it is not in `CISA KEV` as of the `22 December 2026` catalog. `Red Hat` lists no workaround. `Censys` counted `94,906` internet-facing web properties running `Red Hat Keycloak` or `SSO` (web properties, not hosts).
 
-The fix is `Keycloak 26.8.2`, released `5 November 2026`. It is the only release carrying the fix, and it fixes `33 CVEs` in one release, including the `Brotli4j` dependency flaw `CVE-2026-111497` (graded separately by `node2shell-inventory-scanner`).
+`CVE-2026-117691` is improper verification of cryptographic signature (`CWE-347`) in the `SAML HTTP-Redirect` binding: percent-encoded parameter names (`%53AMLResponse`) are processed while signature verification only checks literal names, so a crafted unsigned message placed before the signed one is acted on instead. Only `SAML` use is exposed.
 
-## `The traps: backports without the fix, and a dead line`
+`CVE-2026-114461` is the same selected-user-can-change root cause in the `WebAuthn` passwordless authenticator, closed by the same fix commit and the same fixed builds as `CVE-2026-127227`. It is graded here so it is not silently dropped.
 
-| `Signal` | `Grade` | `Why` |
-| --- | --- | --- |
-| `26.8.2` or newer | `PATCHED` | The only release carrying the fix |
-| `26.8.0`, `26.8.1` | `VULNERABLE` | Fix only in `26.8.2`. `26.8.0` also carries the `;` separator variant fixed in `26.8.1`, so it has two bypasses in the same code path |
-| `26.7.x` | `VULNERABLE` | End of life, no fix released at all |
-| `26.6.x` up to `26.6.9` | `VULNERABLE` | The `26.6.9` backport does not include the fix. Taking the backport is not enough |
-| `26.4.x` up to `26.4.18` | `VULNERABLE` | The `26.4.18` backport does not include the fix either |
-| `26.5.x` and older | `UNKNOWN` | The advisory carries no affected-version data below `26.4`, and no fix exists for those lines. Assume exposure if you use `SAML` redirect binding, and upgrade to `26.8.2`. `UNKNOWN` is not clean |
-| `26.9.0-SNAPSHOT` or any snapshot | `UNKNOWN` | A snapshot built before the fix commit is still vulnerable, so a snapshot cannot be graded as a release |
-| `26.4.2.redhat-00001` (`RHBK`) | graded on the base version | `Red Hat Build of Keycloak` is affected too. `Red Hat` had no fixed `RHBK` build and no usable mitigation as of `6 November 2026` |
+## `Correction: the RHBK backports do carry the SAML fix`
+
+`v1` of this scanner said the `26.6.9` / `26.4.18` backports lacked the `SAML` fix, following a `6 November 2026` phasetwo note. That is wrong. `Red Hat` shipped both on `7 November 2026`: `RHSA-2026:96037` (`26.4.18`) and `RHSA-2026:96040` (`26.6.9`) explicitly list `CVE-2026-117691`, and `NVD` marks both builds unaffected. The phasetwo note predates those shipments. There are no community builds at those numbers, so `v2` grades by product line (`--product community|rhbk|rh-sso`, auto-detected from a `redhat` suffix), not by version alone.
+
+## `The traps: per-CVE grades`
+
+| `Signal` | `CVE-2026-117691` | `CVE-2026-127227` / `CVE-2026-114461` | `Why` |
+| --- | --- | --- | --- |
+| community `26.8.4`+ | `PATCHED` | `PATCHED` | `26.8.4` (`21 December 2026`) is the upgrade target: `18` further security fixes (`15 Keycloak`, `3 Undertow`) on top of `26.8.3` |
+| community `26.8.3` | `PATCHED` | `PATCHED`, go to `26.8.4` | Fixed for these `CVE`s, not the end state |
+| community `26.8.2` | `PATCHED` | `VULNERABLE` | The `SAML` fix release is the broker-flaw build. `--saml-usage no` does not clear it: `OIDC`-only brokering is still exposed |
+| community `26.8.0` / `26.8.1` | `VULNERABLE` | `VULNERABLE` | `26.8.0` also carries the `;` separator variant fixed in `26.8.1` |
+| community `26.7.x` | `VULNERABLE` | `VULNERABLE` | End of life, no fix on line; upgrade path is `26.8.4` |
+| community `26.6.x` / `26.4.x` | `VULNERABLE` | `VULNERABLE` | No community fix on those lines. If the build is actually `RHBK`, re-run with `--product rhbk` |
+| `RHBK 26.6.9` / `26.4.18` | `PATCHED` | `VULNERABLE` | `SAML` fix carried (see correction above); broker fix needs `26.6.10` / `26.4.19` |
+| `RHBK 26.6.10` / `26.4.19` | `PATCHED` | `PATCHED` | Fixed builds, `15 December 2026` |
+| `RH-SSO 7.6.x` below `7.6.15` | `PATCHED` (unaffected) | `VULNERABLE` | Separate product line, graded on its own table, never on `26.x` |
+| `RH-SSO 7.6.15`+ | `PATCHED` | `PATCHED` | Fixed build |
+| below `26.4`, or any snapshot | `UNKNOWN` | `UNKNOWN` | No affected-version data and no fix for those lines. `UNKNOWN` is not clean |
+
+Affected-range honesty: `Keycloak` has not stated the oldest affected upstream version for `CVE-2026-127227`; release notes name `26.8.2`. This tool invents no lower bound: `26.4` through `26.8.2` grade `VULNERABLE` (the `RHBK` and `RH-SSO` fixes on older lines show the code predates `26.8`), below `26.4` grades `UNKNOWN`.
+
+Preconditions are separate inputs and never read as patched: `--saml-usage no` clears only the `SAML` flaw, `--brokering no` (no external `IdP` configured) clears only the broker flaw, `--webauthn no` clears only the `WebAuthn` flaw. A cleared flaw grades `NOT-EXPOSED` with the version still shown behind the fix.
+
+Hunt note: `Keycloak` does not store login events by default, so a patched grade says nothing about December logins. If brokering was on while unpatched, review `IdP`, proxy, and admin-event logs since `15 December 2026`, plus administrator logins, new users, and client or identity-provider changes.
 
 ## `What it checks`
 
-- `A version you supply` (`--version 26.8.1`): graded against the `26.8.2` fix
-- `A version from a file` (`--version-file version.txt`): reads the first line, or the `version=` line of a `keycloak-version.properties` file
-- `An install directory` (`--local /opt/keycloak`): detects the version from `bin/kc.sh --version`, from `keycloak-version.properties` inside the `keycloak-common` jar, from versioned jar filenames under `lib/`, or from the directory name. If the sources disagree it reports `UNKNOWN` with the conflict, never a silent pick
-- `A live Keycloak you own` (`--url https://id.example.com`): two plain unauthenticated `GET`s, the welcome page and the master-realm login page, and reads the version `Keycloak` itself prints in its theme resource URLs (`resources/26.8.1/...`). Verified against the `Keycloak` source: the welcome page builds that path from `Version.RESOURCES_VERSION`, which is the running version. It also reads the `OIDC` discovery document to confirm the target is `Keycloak`. It never logs in, never submits a form, never sends `SAML`
-- `An offline inventory` (`--inventory-json keycloak.json`): a `JSON` list of `{label, version}` or `{label, path}` entries, for a fleet of installs. Entries can carry their own `"saml": "yes|no|unknown"`
-- `SAML usage` (`--saml-usage yes|no|unknown`): `no` turns a vulnerable version into `NOT-EXPOSED`, because the flaw is not reachable without `SAML`. Default is `unknown`, which keeps the `VULNERABLE` grade and tells you to confirm
-- `The CVE summary` (`--list`): the flaw, the fix, and the backport situation
+- `A version you supply` (`--version 26.8.2`): per-`CVE` grades for your product line
+- `Product line` (`--product community|rhbk|rh-sso`): default `auto` (`rhbk` if the version carries a `redhat` suffix, else community)
+- `Posture` (`--saml-usage`, `--brokering`, `--webauthn`, each `yes|no|unknown`): precondition inputs, default `unknown`, which keeps the `VULNERABLE` grade and tells you to confirm
+- `A version from a file` (`--version-file version.txt`): first line, or the `version=` line of `keycloak-version.properties`
+- `An install directory` (`--local /opt/keycloak`): `bin/kc.sh --version`, jar properties, jar filenames, or directory name; source disagreement is reported, never silently picked
+- `A live Keycloak you own` (`--url https://id.example.com`): plain unauthenticated `GET`s of the welcome and login pages, reading the version in its own theme resource URLs (`resources/26.8.2/...`), plus the `OIDC` discovery document to confirm it is `Keycloak`. No login, no form, no broker flow
+- `An offline inventory` (`--inventory-json keycloak.json`): `{label, version|path}` entries, each optionally carrying `product`, `saml`, `brokering`, `webauthn`
+- `The CVE summary` (`--list`)
 
 ## `Usage`
 
 ```sh
-# vulnerable: one patch behind the fix
-python3 keycloak_saml_scanner.py --version 26.8.1
+# the trap: SAML-patched, broker-vulnerable
+python3 keycloak_saml_scanner.py --version 26.8.2 --brokering yes
 
-# fixed
-python3 keycloak_saml_scanner.py --version 26.8.2
+# fixed, current target
+python3 keycloak_saml_scanner.py --version 26.8.4
 
-# the backport trap: newest 26.6, still open
-python3 keycloak_saml_scanner.py --version 26.6.9
+# RHBK: SAML-patched, broker-vulnerable until 26.6.10
+python3 keycloak_saml_scanner.py --version 26.6.9 --product rhbk
 
-# Red Hat build, graded on its upstream base version
-python3 keycloak_saml_scanner.py --version 26.4.2.redhat-00001
+# RH-SSO on its own line
+python3 keycloak_saml_scanner.py --version 7.6.14 --product rh-sso
 
-# OIDC-only deployment: vulnerable code, not reachable
-python3 keycloak_saml_scanner.py --version 26.8.1 --saml-usage no
+# no external IdP: broker flaw not reachable, still not patched
+python3 keycloak_saml_scanner.py --version 26.8.2 --brokering no --webauthn no
 
-# from an install directory (kc.sh, jars, or directory name)
-python3 keycloak_saml_scanner.py --local /opt/keycloak
-
-# from a live Keycloak you own (reads the version off its own pages)
-python3 keycloak_saml_scanner.py --url https://id.example.com
-
-# a fleet, from a file you own
+# install directory / live server you own / fleet file
+python3 keycloak_saml_scanner.py --local /opt/keycloak --brokering yes
+python3 keycloak_saml_scanner.py --url https://id.example.com --brokering yes
 python3 keycloak_saml_scanner.py --inventory-json keycloak.json
 
-# machine-readable output
-python3 keycloak_saml_scanner.py --version 26.8.1 --json
-
-# the CVE summary
+# machine-readable, and the summary
+python3 keycloak_saml_scanner.py --version 26.8.2 --json
 python3 keycloak_saml_scanner.py --list
 ```
 
-Exit codes: `0` = nothing vulnerable found, `2` = vulnerable finding, `1` = scan error. `UNKNOWN` does not change the exit code, but it is not clean. An unparseable version, a snapshot build, or a version below `26.4` has not been cleared. It has simply not been graded.
+Exit codes: `0` = nothing vulnerable found, `2` = vulnerable finding, `1` = scan error. `UNKNOWN` and `NOT-EXPOSED` do not change the exit code, and neither is clean.
 
 ## `Tests`
 
@@ -75,28 +85,27 @@ Exit codes: `0` = nothing vulnerable found, `2` = vulnerable finding, `1` = scan
 python3 -m unittest discover -s tests -v
 ```
 
-`47` tests, all passing: patched and vulnerable grades across the `26.8`, `26.7`, `26.6` and `26.4` lines, the backport traps, `UNKNOWN` grades below `26.4` and for snapshots, `RHBK` suffix handling, the `--saml-usage` verdicts, version extraction from welcome and login page `HTML`, `kc.sh` / jar / directory-name detection including a source-disagreement case, and `CLI` exit codes, `JSON` output, inventory grading, and live probes against a mock `Keycloak` server.
+`57` tests, all passing: the `26.8.2` per-`CVE` split, `26.8.3` patched-but-target-`26.8.4`, `RHBK 26.6.9` / `26.4.18` `SAML`-patched and broker-vulnerable, `RH-SSO 7.6` on its own line, precondition inputs (`--saml-usage no` never clears the broker flaw), `UNKNOWN` below `26.4` and for snapshots, version extraction, local detection including source disagreement, `CLI` exit codes, `JSON`, inventory, and mock-server `--url` probes.
 
 ## `Sources`
 
-- `Keycloak 26.8.2` release notes, `keycloak.org`, `5 November 2026`: the fix, issue `#54714`, `33 CVEs` in the release
-- `Red Hat` `CVE-2026-117691` page: `CVSS 9.1` (`AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:N`), the percent-encoding mechanism, no mitigation, reporter `Mayssen Aidoudi` (`Think-it GmbH`)
-- `GHSA-c85j-3hq2-q6wj`: published `5 November 2026`, `CVSS 9.1`, no affected or patched version data
-- `phasetwo.io`, `Keycloak 26.8.2: 33 CVEs and a Critical SAML Bypass`, updated `6 November 2026`: the `;` separator variant fixed in `26.8.1`, and the `26.6.8`/`26.6.9` and `26.4.17`/`26.4.18` backports lacking the fix, with `26.7` end of life
-- `Keycloak` source, `WelcomeResource.java` and `Version.java` (current `main`): the welcome page builds `resourcesPath` as `resources/` + `Version.RESOURCES_VERSION`, and `RESOURCES_VERSION` is the running version lowercased, which is what `--url` reads
+- `Red Hat` `CVE-2026-127227` record and errata: `CVSS 3.1 9.6`, `CWE-841`, fixed community `26.8.3`, `RHBK 26.4.19` / `26.6.10`, `RH-SSO 7.6.15`, no workaround
+- `Keycloak 26.8.3` release notes, `15 December 2026`; `26.8.4` release notes, `21 December 2026`: `18` further security fixes
+- `CERT-EU` advisory `2026-029`, `17 December 2026`; `BleepingComputer`, `20-21 December 2026`: suspected intrusions under investigation, exploitation not confirmed
+- `Censys` advisory, `18 December 2026`: public `PoC` since `16 December`, `94,906` internet-facing web properties, no vendor or government exploitation report at that date
+- `RHSA-2026:96037` / `RHSA-2026:96040`, issued `7 November 2026`, and `NVD CVE-2026-117691`: `RHBK 26.4.18` / `26.6.9` carry the `SAML` fix (the `v2` correction)
+- `Keycloak 26.8.2` release notes, `5 November 2026`, and `GHSA-c85j-3hq2-q6wj`: the `SAML` fix, no affected-version data in the advisory
 
-Two disagreements to note. First, the advisory says nothing about which versions are affected, so this tool grades `26.4` through `26.8.1` as vulnerable on the strength of the fix release and the backport analysis, and everything below `26.4` as `UNKNOWN` rather than guessing. Second, the `Red Hat` page carries an `AI`-generated mitigation block claiming fixed `RHBK` builds exist; the same page's own statement says `Red Hat` currently offers no mitigation meeting its criteria, so this tool follows the `Red Hat` statement and flags `RHBK` versions as having no confirmed fixed build as of `6 November 2026`. `phasetwo` counts `33` fixes while `36 CVE` IDs appear in the release notes; three are cited only as earlier issues the release repairs, so this tool says `33`.
-
-No public scanner for this `CVE` was found at publication time: no `nuclei` template exists for `CVE-2026-117691`, and no `foxcornlab` repo covered `Keycloak` or `SAML` before this one.
+Disagreements, stated plainly. Some trackers label `CVE-2026-127227` actively exploited; `Red Hat` and `CISA` have not confirmed exploitation and it is absent from the `22 December 2026 KEV` catalog, so this tool says suspected. The `26.8.3` changelog title ("account takeover in `26.8.2`") suggests a narrow window, while the `RHBK` and `RH-SSO` fixed builds show older lines affected; this tool follows the fixed-build evidence and invents no lower bound. No `nuclei` template for `CVE-2026-127227` was found on `23 December 2026` (code search, `0` results).
 
 ## `Disclaimer`
 
-Defensive triage only, for systems you own or are authorized to assess. This tool detects exposure from version strings you supply or from version information a `Keycloak` server publishes about itself. It does not exploit anything, and it is not a substitute for the vendor update.
+Defensive triage only, for systems you own or are authorised to assess. This tool detects exposure from version strings you supply or from version information a `Keycloak` server publishes about itself. It does not exploit anything, and it is not a substitute for the vendor update or a compromise review.
 
 ## `Thanks to`
 
-- The `Keycloak` team for the advisory and the `26.8.2` release
-- `Mayssen Aidoudi` (`Think-it GmbH`) for reporting the flaw
-- `phasetwo` for the backport analysis that caught the `26.6`/`26.4` trap
+- The `Keycloak` and `Red Hat` teams for the advisories and fixed builds
+- `Mayssen Aidoudi` (`Think-it GmbH`) for reporting the `SAML` flaw
+- `Eldar Zeynalli` (`GMO Flatt Security`) and `Gokulnath Rajendran` for reporting the broker flaw
 
 > Research by `Vineeth Kumar` (`foxcornlab`). Found a bug or want a feature, open an `issue`.
